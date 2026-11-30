@@ -16,7 +16,6 @@
   const COLORS = { A: '#3ecf8e', C: '#4c8dff', G: '#f5b83d', T: '#ff5d6c' };
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const $ = (id) => document.getElementById(id);
-  const ICON = document.querySelector('link[rel="icon"]').href;
 
   // ---------- deterministic randomness ----------
   function h32(a, b) {
@@ -104,8 +103,8 @@
     return state.cycle >= state.settings.every ? 'long' : 'short';
   }
 
-  // natural = the timer ran out (vs. skipped)
-  function finish(natural) {
+  // natural = the timer ran out (vs. skipped); atBoot = it ended while the page was closed
+  function finish(natural, atBoot = false) {
     const was = state.mode;
     const endedAt = state.endAt;
     const away = natural && Date.now() - endedAt > 60000;
@@ -124,16 +123,18 @@
         ? `Focus session done — time for a ${MODES[next].label.toLowerCase()}.`
         : 'Break over — back to sequencing.';
       toast(away ? `Your ${MODES[was].label.toLowerCase()} session finished while you were away — next up: ${MODES[next].label.toLowerCase()}.` : msg);
-      if (!away) { chime(); notify(msg); }
+      if (!away) chime();
+      // An open tab can notice late (throttled or asleep in the background): still notify.
+      if (!atBoot) notify(msg);
     }
   }
 
-  function tick() {
+  function tick(atBoot = false) {
     if (state.running && Date.now() >= state.endAt) {
       // another tab may already have advanced the session
       const disk = load();
       if (disk.endAt !== state.endAt || disk.mode !== state.mode) { state = disk; render(); return; }
-      finish(true);
+      finish(true, atBoot);
       return;
     }
     renderTime();
@@ -165,14 +166,35 @@
     if (Notification.permission !== 'default') return Promise.resolve(Notification.permission);
     try { return Promise.resolve(Notification.requestPermission()); } catch (e) { return Promise.resolve('default'); }
   }
+  function notifyProblem(permission) {
+    if (permission === 'denied') return 'Notifications are blocked for this site — allow them in the browser\'s site settings.';
+    if (permission === 'unsupported') return 'This browser does not support desktop notifications.';
+    if (permission !== 'granted') return 'Notification permission was not granted.';
+    return null;
+  }
   // Shown by the browser as an OS notification (a Windows toast on Windows).
+  function showNotification(body) {
+    try {
+      // renotify: without it, a notification reusing the tag silently replaces the previous one
+      const n = new Notification('NanoPomodoro', { body, tag: 'nanopomodoro', renotify: true });
+      n.onclick = () => { window.focus(); n.close(); };
+      n.onerror = () => toast('The browser could not show the desktop notification.');
+    } catch (e) {
+      toast(`The browser could not show the desktop notification (${e.message}).`);
+    }
+  }
   function notify(body) {
     if (!state.settings.notify) return;
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
-    try {
-      const n = new Notification('NanoPomodoro', { body, tag: 'nanopomodoro', icon: ICON });
-      n.onclick = () => { window.focus(); n.close(); };
-    } catch (e) { /* ignore */ }
+    showNotification(body);
+  }
+  function testNotify() {
+    askNotify().then((p) => {
+      const problem = notifyProblem(p);
+      if (problem) { toast(problem); return; }
+      toast('Test notification sent. If no popup appeared, check Windows notification settings and Do not disturb.');
+      showNotification('Test — this is what you will see when a session ends.');
+    });
   }
 
   let toastTimer = 0;
@@ -534,8 +556,8 @@
     s.notify = $('setNotify').checked;
     if (notifyTurnedOn) {
       askNotify().then((p) => {
-        if (p === 'denied') toast('Notifications are blocked for this site — allow them in the browser\'s site settings.');
-        else if (p === 'unsupported') toast('This browser does not support desktop notifications.');
+        const problem = notifyProblem(p);
+        if (problem) toast(problem);
       });
     }
     // apply new length right away if the current session hasn't started
@@ -546,6 +568,8 @@
     save(); render();
   }
   ['setFocus', 'setShort', 'setLong', 'setEvery', 'setAuto', 'setSound', 'setNotify'].forEach((id) => $(id).addEventListener('change', readSettings));
+
+  $('testNotify').addEventListener('click', testNotify);
 
   $('clearStats').addEventListener('click', () => {
     if (!confirm('Reset session count and total bases?')) return;
@@ -563,11 +587,16 @@
 
   // keep several open tabs in sync
   window.addEventListener('storage', (e) => { if (e.key === KEY) { state = load(); render(); } });
-  document.addEventListener('visibilitychange', tick);
+  document.addEventListener('visibilitychange', () => tick());
 
   // ---------- boot ----------
   render();
-  tick(); // catches a session that ended while the page was closed
-  setInterval(tick, 250);
+  tick(true); // catches a session that ended while the page was closed
+  setInterval(() => tick(), 250);
+  // Browsers throttle page timers in hidden tabs to as little as once a minute; worker timers are exempt.
+  try {
+    const src = URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 1000)'], { type: 'text/javascript' }));
+    new Worker(src).onmessage = () => { if (document.hidden) tick(); };
+  } catch (e) { /* page timer still runs */ }
   requestAnimationFrame(frame);
 })();
