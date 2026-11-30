@@ -109,6 +109,7 @@ canvas { display: block; width: 100%; border-radius: 8px; background: #0a0f15; }
   border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px;
 }
 button.link { background: none; border: none; padding: 0; color: var(--muted); text-decoration: underline; font-size: 13px; }
+button.link + button.link { margin-left: 16px; }
 
 footer { text-align: center; color: var(--muted); font-size: 12px; margin-top: 20px; }
 
