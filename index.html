@@ -6,6 +6,10 @@
   <title>NanoPomodoro</title>
   <meta name="description" content="A pomodoro timer that sequences a DNA strand through a nanopore while you focus.">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧬</text></svg>">
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" content="#0b1016">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="NanoPomodoro">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -24,6 +28,7 @@
     <section class="timer">
       <div class="time" id="time">25:00</div>
       <div class="bar"><div class="fill" id="fill"></div></div>
+      <button type="button" class="stop" id="stopBtn" hidden>Stop alarm</button>
       <div class="controls">
         <button type="button" class="primary" id="startBtn">Start</button>
         <button type="button" id="resetBtn" title="Reset (R)">Reset</button>
@@ -65,14 +70,17 @@
         <label>Long break every <input type="number" id="setEvery" min="1" max="12"></label>
         <label class="check"><input type="checkbox" id="setAuto"> Auto-start next session</label>
         <label class="check"><input type="checkbox" id="setSound"> Sound when a session ends</label>
-        <label class="check"><input type="checkbox" id="setNotify"> Desktop notification when a session ends</label>
+        <label class="check"><input type="checkbox" id="setNotify"> Notification when a session ends</label>
+        <label class="check"><input type="checkbox" id="setWake"> Keep the screen on while the timer runs (needed for the alarm on phones)</label>
       </div>
+      <button type="button" id="testAlarm" class="link">Test alarm</button>
       <button type="button" id="testNotify" class="link">Send test notification</button>
       <button type="button" id="clearStats" class="link">Reset statistics</button>
     </details>
 
     <footer>
-      Space = start/pause · R = reset · S = skip. The timer keeps running when you leave or reload the page.
+      Space = start/pause · R = reset · S = skip · Space/Esc = stop the alarm. The timer keeps running when you leave or reload the page;
+      on a phone, keep the page open on screen so the alarm can ring.
     </footer>
   </main>
   <script src="app.js"></script>
