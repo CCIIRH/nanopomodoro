@@ -1,0 +1,9 @@
+{
+  "name": "NanoPomodoro",
+  "short_name": "NanoPomodoro",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0b1016",
+  "theme_color": "#0b1016"
+}

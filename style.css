@@ -65,6 +65,15 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px 
 .controls { display: flex; justify-content: center; gap: 10px; }
 .controls .primary { background: var(--accent); color: #051014; border-color: var(--accent); font-weight: 700; min-width: 120px; }
 
+.stop {
+  display: block; margin: 0 auto 14px; min-width: 220px; padding: 14px 24px;
+  font-size: 18px; font-weight: 700; background: var(--t); color: #fff; border-color: var(--t);
+  animation: ring 1s ease-in-out infinite;
+}
+.stop[hidden] { display: none; }
+@keyframes ring { 50% { box-shadow: 0 0 0 10px rgba(255, 93, 108, .25); } }
+@media (prefers-reduced-motion: reduce) { .stop { animation: none; } }
+
 .dots { display: flex; justify-content: center; gap: 8px; margin-top: 14px; }
 .dots i { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--muted); }
 .dots i.on { background: var(--accent); border-color: var(--accent); }
@@ -115,4 +124,5 @@ footer { text-align: center; color: var(--muted); font-size: 12px; margin-top: 2
 
 @media (max-width: 480px) {
   .stats { gap: 24px; }
+  .controls button { padding: 10px 16px; }
 }

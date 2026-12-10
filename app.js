@@ -11,7 +11,7 @@
     short: { label: 'Short break', run: 'Pore flush · short break' },
     long: { label: 'Long break', run: 'Flow cell wash · long break' },
   };
-  const DEFAULTS = { focus: 25, short: 5, long: 15, every: 4, auto: false, sound: true, notify: true };
+  const DEFAULTS = { focus: 25, short: 5, long: 15, every: 4, auto: false, sound: true, notify: true, wake: true };
   const BASES = 'ACGT';
   const COLORS = { A: '#3ecf8e', C: '#4c8dff', G: '#f5b83d', T: '#ff5d6c' };
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -67,6 +67,8 @@
   // ---------- actions ----------
   function start() {
     if (state.running) return;
+    stopAlarm();
+    primeAlarm();
     unlockAudio();
     if (state.settings.notify) askNotify();
     state.running = true;
@@ -123,7 +125,7 @@
         ? `Focus session done — time for a ${MODES[next].label.toLowerCase()}.`
         : 'Break over — back to sequencing.';
       toast(away ? `Your ${MODES[was].label.toLowerCase()} session finished while you were away — next up: ${MODES[next].label.toLowerCase()}.` : msg);
-      if (!away) chime();
+      if (!away) startAlarm();
       // An open tab can notice late (throttled or asleep in the background): still notify.
       if (!atBoot) notify(msg);
     }
@@ -140,7 +142,8 @@
     renderTime();
   }
 
-  // ---------- sound & notifications ----------
+  // ---------- alarm, wake lock & notifications ----------
+  // Fallback tone through Web Audio, used only if the <audio> alarm cannot play.
   let actx = null;
   function unlockAudio() {
     try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); actx.resume(); } catch (e) { /* no audio */ }
@@ -161,6 +164,114 @@
       o.start(t0); o.stop(t0 + 0.45);
     });
   }
+
+  // The same three-note chime rendered to a WAV, followed by a pause, so it can loop.
+  const ALARM_PERIOD = 1.8; // s
+  function chimeWav() {
+    const rate = 22050;
+    const len = Math.round(rate * ALARM_PERIOD);
+    const mix = new Float32Array(len);
+    [660, 880, 990].forEach((f, i) => {
+      const start = Math.round(i * 0.22 * rate);
+      for (let n = 0; n < 0.45 * rate && start + n < len; n++) {
+        const t = n / rate;
+        const env = t < 0.02 ? t / 0.02 : Math.exp(-(t - 0.02) * 14);
+        mix[start + n] += 0.45 * env * Math.sin(2 * Math.PI * f * t);
+      }
+    });
+    const buf = new ArrayBuffer(44 + len * 2);
+    const v = new DataView(buf);
+    const str = (o, txt) => { for (let i = 0; i < txt.length; i++) v.setUint8(o + i, txt.charCodeAt(i)); };
+    str(0, 'RIFF'); v.setUint32(4, 36 + len * 2, true); str(8, 'WAVE');
+    str(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+    str(36, 'data'); v.setUint32(40, len * 2, true);
+    for (let i = 0; i < len; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, mix[i])) * 32767, true);
+    return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+  }
+
+  // An <audio> element rather than Web Audio: on iPhone it plays with the silent switch on, and
+  // mobile browsers let an element that was started from a tap be played again later without one.
+  const alarm = new Audio(chimeWav());
+  alarm.loop = true;
+  alarm.preload = 'auto';
+  let alarmPrimed = false;
+  let ringing = false;
+  let ringTimer = 0;
+
+  // Call from a tap or key press.
+  function primeAlarm() {
+    if (alarmPrimed || ringing) return;
+    alarm.muted = true;
+    let p;
+    try { p = alarm.play(); } catch (e) { return; }
+    Promise.resolve(p).then(() => {
+      alarmPrimed = true;
+      if (ringing) { alarm.muted = false; return; }
+      alarm.pause(); alarm.currentTime = 0; alarm.muted = false;
+    }).catch(() => { alarm.muted = false; });
+  }
+
+  // Rings until stopAlarm(): the Stop button, Space/Esc, any timer control, or a click on the notification.
+  function startAlarm() {
+    if (ringing || !state.settings.sound) return;
+    ringing = true;
+    let useBeep = false;
+    alarm.muted = false;
+    alarm.currentTime = 0;
+    Promise.resolve(alarm.play()).catch(() => { useBeep = true; if (ringing) chime(); });
+    const pulse = () => {
+      if (useBeep) chime();
+      if (navigator.vibrate) navigator.vibrate([300, 150, 300]);
+    };
+    pulse();
+    ringTimer = setInterval(pulse, ALARM_PERIOD * 1000);
+    renderAlarm();
+  }
+
+  function stopAlarm() {
+    if (!ringing) return;
+    ringing = false;
+    clearInterval(ringTimer);
+    alarm.pause();
+    alarm.currentTime = 0;
+    if (navigator.vibrate) navigator.vibrate(0);
+    if (swReg) swReg.getNotifications({ tag: 'nanopomodoro' }).then((ns) => ns.forEach((n) => n.close())).catch(() => {});
+    renderAlarm();
+  }
+
+  function renderAlarm() {
+    $('stopBtn').hidden = !ringing;
+    document.body.classList.toggle('is-ringing', ringing);
+    syncWake();
+  }
+
+  // Phones freeze pages whose screen turns off, so nothing could ring: keep the screen on instead.
+  let wakeLock = null;
+  let wakePending = false;
+  function syncWake() {
+    const want = (state.running || ringing) && state.settings.wake && !document.hidden;
+    if (!want) {
+      if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+      return;
+    }
+    if (wakeLock || wakePending || !('wakeLock' in navigator)) return;
+    wakePending = true;
+    navigator.wakeLock.request('screen').then((lock) => {
+      wakePending = false;
+      wakeLock = lock;
+      lock.addEventListener('release', () => { if (wakeLock === lock) wakeLock = null; });
+      if (!((state.running || ringing) && state.settings.wake)) syncWake(); // state changed while waiting
+    }).catch(() => { wakePending = false; });
+  }
+
+  // Mobile browsers (Android Chrome, iOS home-screen apps) only show notifications through a service worker.
+  let swReg = null;
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    navigator.serviceWorker.register('sw.js').then((r) => { swReg = r; }).catch(() => { /* fall back to new Notification */ });
+    navigator.serviceWorker.addEventListener('message', (e) => { if (e.data === 'stop-alarm') stopAlarm(); });
+  }
+
   function askNotify() {
     if (!('Notification' in window)) return Promise.resolve('unsupported');
     if (Notification.permission !== 'default') return Promise.resolve(Notification.permission);
@@ -168,16 +279,28 @@
   }
   function notifyProblem(permission) {
     if (permission === 'denied') return 'Notifications are blocked for this site — allow them in the browser\'s site settings.';
-    if (permission === 'unsupported') return 'This browser does not support desktop notifications.';
+    if (permission === 'unsupported') {
+      return /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent))
+        ? 'On iPhone and iPad, notifications only work after you add this page to the Home Screen (Share → Add to Home Screen) and open it from there.'
+        : 'This browser does not support notifications.';
+    }
     if (permission !== 'granted') return 'Notification permission was not granted.';
     return null;
   }
   // Shown by the browser as an OS notification (a Windows toast on Windows).
+  // renotify: without it, a notification reusing the tag silently replaces the previous one.
+  // requireInteraction: it stays up until dismissed, like the alarm.
   function showNotification(body) {
+    const opts = { body, tag: 'nanopomodoro', renotify: true, requireInteraction: true };
+    if (swReg) {
+      swReg.showNotification('NanoPomodoro', {
+        ...opts, vibrate: [300, 150, 300, 150, 300], actions: [{ action: 'stop', title: 'Stop alarm' }],
+      }).catch((e) => toast(`The browser could not show the notification (${e.message}).`));
+      return;
+    }
     try {
-      // renotify: without it, a notification reusing the tag silently replaces the previous one
-      const n = new Notification('NanoPomodoro', { body, tag: 'nanopomodoro', renotify: true });
-      n.onclick = () => { window.focus(); n.close(); };
+      const n = new Notification('NanoPomodoro', opts);
+      n.onclick = () => { window.focus(); stopAlarm(); n.close(); };
       n.onerror = () => toast('The browser could not show the desktop notification.');
     } catch (e) {
       toast(`The browser could not show the desktop notification (${e.message}).`);
@@ -246,6 +369,8 @@
     $('setAuto').checked = s.auto;
     $('setSound').checked = s.sound;
     $('setNotify').checked = s.notify;
+    $('setWake').checked = s.wake;
+    renderAlarm();
     lastCalls = null;
     renderTime();
   }
@@ -530,10 +655,12 @@
   }
 
   // ---------- events ----------
+  $('stopBtn').addEventListener('click', stopAlarm);
   $('startBtn').addEventListener('click', () => (state.running ? pause() : start()));
-  $('resetBtn').addEventListener('click', reset);
-  $('skipBtn').addEventListener('click', () => finish(false));
+  $('resetBtn').addEventListener('click', () => { stopAlarm(); reset(); });
+  $('skipBtn').addEventListener('click', () => { stopAlarm(); finish(false); });
   document.querySelectorAll('.modes button').forEach((b) => b.addEventListener('click', () => {
+    stopAlarm();
     if (b.dataset.mode === state.mode) return;
     if (state.running && !confirm('Stop the current session and switch?')) return;
     setMode(b.dataset.mode, null);
@@ -552,6 +679,8 @@
     s.every = num('setEvery', 1, 12, s.every);
     s.auto = $('setAuto').checked;
     s.sound = $('setSound').checked;
+    if (!s.sound) stopAlarm(); else primeAlarm();
+    s.wake = $('setWake').checked;
     const notifyTurnedOn = !s.notify && $('setNotify').checked;
     s.notify = $('setNotify').checked;
     if (notifyTurnedOn) {
@@ -567,9 +696,16 @@
     }
     save(); render();
   }
-  ['setFocus', 'setShort', 'setLong', 'setEvery', 'setAuto', 'setSound', 'setNotify'].forEach((id) => $(id).addEventListener('change', readSettings));
+  ['setFocus', 'setShort', 'setLong', 'setEvery', 'setAuto', 'setSound', 'setNotify', 'setWake'].forEach((id) => $(id).addEventListener('change', readSettings));
 
   $('testNotify').addEventListener('click', testNotify);
+  $('testAlarm').addEventListener('click', () => {
+    if (!state.settings.sound) { toast('Turn on “Sound when a session ends” first.'); return; }
+    unlockAudio();
+    startAlarm();
+    $('stopBtn').scrollIntoView({ block: 'center', behavior: reduceMotion ? 'auto' : 'smooth' });
+    toast('Alarm test — press Stop alarm to end it.');
+  });
 
   $('clearStats').addEventListener('click', () => {
     if (!confirm('Reset session count and total bases?')) return;
@@ -579,15 +715,18 @@
   });
 
   document.addEventListener('keydown', (e) => {
+    if (ringing && (e.code === 'Space' || e.key === 'Escape')) { e.preventDefault(); stopAlarm(); return; }
     if (e.target.closest('input, button, summary, textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.code === 'Space') { e.preventDefault(); state.running ? pause() : start(); }
-    else if (e.key === 'r' || e.key === 'R') reset();
-    else if (e.key === 's' || e.key === 'S') finish(false);
+    else if (e.key === 'r' || e.key === 'R') { stopAlarm(); reset(); }
+    else if (e.key === 's' || e.key === 'S') { stopAlarm(); finish(false); }
   });
 
   // keep several open tabs in sync
   window.addEventListener('storage', (e) => { if (e.key === KEY) { state = load(); render(); } });
-  document.addEventListener('visibilitychange', () => tick());
+  document.addEventListener('visibilitychange', () => { tick(); syncWake(); });
+  // After a reload no tap has happened yet; the first one lets the alarm play later.
+  ['pointerdown', 'keydown'].forEach((t) => document.addEventListener(t, primeAlarm, { capture: true, passive: true }));
 
   // ---------- boot ----------
   render();
